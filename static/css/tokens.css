@@ -18,15 +18,15 @@
   --photo-well:    #15171b;
   --photo-frame:   rgba(255, 255, 255, .07);
 
-  /* Crisp opaque/near-opaque surfaces (no decorative glass sheen) */
-  --glass-bg:               #191b1f;
-  --glass-bg-strong:        #16181c;
-  --glass-bg-soft:          #1e2126;
-  --glass-highlight:        transparent;
-  --glass-highlight-strong: transparent;
-  --blur-sm:                8px;
-  --blur-md:                12px;
-  --blur-lg:                16px;
+  /* Liquid Glass surfaces (translucent with subtle inner edge highlight) */
+  --glass-bg:               rgba(25, 27, 31, .76);
+  --glass-bg-strong:        rgba(20, 22, 26, .86);
+  --glass-bg-soft:          rgba(30, 33, 38, .66);
+  --glass-highlight:        inset 0 1px 0 rgba(255, 255, 255, .07);
+  --glass-highlight-strong: inset 0 1px 0 rgba(255, 255, 255, .12);
+  --blur-sm:                10px;
+  --blur-md:                16px;
+  --blur-lg:                24px;
 
   /* Interactive surface steps */
   --surface:        rgba(255, 255, 255, .035);
@@ -124,11 +124,11 @@
   --photo-well:    #e7e5de;
   --photo-frame:   rgba(22, 23, 26, .08);
 
-  --glass-bg:               #ffffff;
-  --glass-bg-strong:        #faf9f6;
-  --glass-bg-soft:          #f1efe9;
-  --glass-highlight:        transparent;
-  --glass-highlight-strong: transparent;
+  --glass-bg:               rgba(255, 253, 249, .78);
+  --glass-bg-strong:        rgba(255, 253, 249, .88);
+  --glass-bg-soft:          rgba(248, 245, 239, .68);
+  --glass-highlight:        inset 0 1px 0 rgba(255, 255, 255, .7);
+  --glass-highlight-strong: inset 0 1px 0 rgba(255, 255, 255, .9);
 
   --surface:        rgba(22, 23, 26, .035);
   --surface-hover:  rgba(22, 23, 26, .065);

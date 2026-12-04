@@ -85,8 +85,11 @@ from src.scrapers import (
     SOURCES,
     ScrapeError,
     discover_total_pages,
+    fetch_peapix_detail_metadata,
+    fetch_win10_post_metadata,
     fetch_win10_post_title,
     gallery_page_url,
+    peapix_bing_archive_urls,
     scrape_gallery_page,
 )
 from src.utils import is_placeholder_title, utcnow_iso
@@ -591,6 +594,8 @@ class DownloadEngine:
             rows = [(gallery_page_url(src, 1), src, 100)] + [
                 (gallery_page_url(src, n), src, 10) for n in range(2, total + 1)
             ]
+            if src == SOURCE_PEAPIX:
+                rows.extend((url, src, 5) for url in peapix_bing_archive_urls())
             await loop.run_in_executor(None, enqueue_scrape_pages, rows)
             self._run.pages_total += len(rows)
             log.info("Queued %d %s gallery pages.", len(rows), src)
@@ -738,10 +743,14 @@ class DownloadEngine:
 
         async def fetch(item: dict) -> None:
             async with self._title_sem:  # type: ignore[union-attr]
-                title = await fetch_win10_post_title(session, item["page_url"])
-            if title:
-                item["title"] = title
+                meta = await fetch_win10_post_metadata(session, item["page_url"])
+            if meta["title"]:
+                item["title"] = meta["title"]
                 self._run.titles_enriched += 1
+            if meta["tags"]:
+                item["tags"] = sorted(set(item.get("tags") or []) | set(meta["tags"]))
+            if not item.get("date_spotted") and meta["date_spotted"]:
+                item["date_spotted"] = meta["date_spotted"]
 
         await asyncio.gather(*(fetch(it) for it in todo))
 
@@ -867,14 +876,40 @@ class DownloadEngine:
                 total = await discover_total_pages(session, SOURCE_PEAPIX, total)
             for n in range(1, total + 1):
                 work.append(("peapix", gallery_page_url(SOURCE_PEAPIX, n)))
+
+            def _peapix_incomplete() -> list[tuple[int, str]]:
+                with get_db() as conn:
+                    rows = conn.execute(
+                        "SELECT id, title, tags, date_spotted, page_url FROM wallpapers "
+                        "WHERE source = ? AND page_url != ''",
+                        (SOURCE_PEAPIX,),
+                    ).fetchall()
+                return [
+                    (r["id"], r["page_url"])
+                    for r in rows
+                    if is_placeholder_title(r["title"])
+                    or not r["tags"]
+                    or r["tags"] == "[]"
+                    or not r["date_spotted"]
+                ]
+
+            for row in await loop.run_in_executor(None, _peapix_incomplete):
+                work.append(("peapix_detail", row))
         if SOURCE_WIN10 in wanted:
             def _placeholder_posts() -> list[tuple[int, str]]:
                 with get_db() as conn:
                     rows = conn.execute(
-                        "SELECT id, title, page_url FROM wallpapers "
+                        "SELECT id, title, tags, date_spotted, page_url FROM wallpapers "
                         "WHERE source = ? AND page_url != ''", (SOURCE_WIN10,)
                     ).fetchall()
-                return [(r["id"], r["page_url"]) for r in rows if is_placeholder_title(r["title"])]
+                return [
+                    (r["id"], r["page_url"])
+                    for r in rows
+                    if is_placeholder_title(r["title"])
+                    or not r["tags"]
+                    or r["tags"] == "[]"
+                    or not r["date_spotted"]
+                ]
 
             for row in await loop.run_in_executor(None, _placeholder_posts):
                 work.append(("win10", row))
@@ -897,10 +932,25 @@ class DownloadEngine:
                                 date_spotted=item["date_spotted"],
                             ):
                                 run.repaired += 1
+                    elif kind == "peapix_detail":
+                        wallpaper_id, page_url = payload
+                        meta = await fetch_peapix_detail_metadata(session, page_url)
+                        if merge_wallpaper_metadata(
+                            wallpaper_id,
+                            title=meta["title"],
+                            tags=meta["tags"],
+                            date_spotted=meta["date_spotted"],
+                        ):
+                            run.repaired += 1
                     else:
                         wallpaper_id, page_url = payload
-                        title = await fetch_win10_post_title(session, page_url)
-                        if title and merge_wallpaper_metadata(wallpaper_id, title=title):
+                        meta = await fetch_win10_post_metadata(session, page_url)
+                        if merge_wallpaper_metadata(
+                            wallpaper_id,
+                            title=meta["title"],
+                            tags=meta["tags"],
+                            date_spotted=meta["date_spotted"],
+                        ):
                             run.repaired += 1
                     self._note_success()
                 except ScrapeError as exc:

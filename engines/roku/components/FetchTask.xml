@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="FetchTask" extends="Task">
+    <interface>
+        <field id="urls" type="stringarray" />
+    </interface>
+    <script type="text/brightscript" uri="pkg:/components/FetchTask.brs" />
+</component>

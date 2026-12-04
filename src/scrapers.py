@@ -39,6 +39,7 @@ import asyncio
 import logging
 import random
 import re
+from datetime import datetime, timezone
 from urllib.parse import unquote, urljoin, urlparse
 
 import aiohttp
@@ -142,9 +143,12 @@ async def fetch_html(session: aiohttp.ClientSession, url: str, retries: int = 2)
 # ══════════════════════════════════════════════════════════════════════════
 
 _PEAPIX_HASH = re.compile(r"/([a-f0-9]{32})_(?:UHD|\d{3,4})\.(?:jpe?g|webp|png)", re.IGNORECASE)
-_SPOTLIGHT_ID = re.compile(r"/spotlight/(\d+)/?$")
+_SPOTLIGHT_ID = re.compile(r"/(spotlight|bing)/(\d+)/?$")
 _PEAPIX_PAGE_OF = re.compile(r"Page\s+\d+\s+of\s+(\d+)", re.IGNORECASE)
 _PEAPIX_PAGE_LINK = re.compile(r"/spotlight/page-(\d+)")
+PEAPIX_BING_COUNTRIES: tuple[str, ...] = (
+    "us", "gb", "ca", "au", "de", "fr", "jp", "cn", "in", "es", "it", "br"
+)
 _DATE_IN_TEXT = re.compile(
     r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
     r"Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+"
@@ -166,11 +170,28 @@ def _img_hashes(img: Tag) -> set[str]:
     return found
 
 
-def _spotlight_id(href: str | None) -> str | None:
+def _peapix_item_ref(href: str | None) -> tuple[str, str] | None:
     if not href:
         return None
     match = _SPOTLIGHT_ID.search(urlparse(href).path)
-    return match.group(1) if match else None
+    return (match.group(1), match.group(2)) if match else None
+
+
+def peapix_bing_archive_urls(
+    countries: tuple[str, ...] = PEAPIX_BING_COUNTRIES,
+    start_year: int = 2010,
+    end_year: int | None = None,
+) -> list[str]:
+    """Generate ``/bing/<country>/<year>/<month>`` archive URLs for Peapix Bing."""
+    now = datetime.now(timezone.utc)
+    final_year = end_year or now.year
+    urls: list[str] = []
+    for year in range(final_year, start_year - 1, -1):
+        max_month = now.month if year == now.year else 12
+        for month in range(max_month, 0, -1):
+            for country in countries:
+                urls.append(f"{settings.PEAPIX_BASE_URL}/bing/{country}/{year}/{month:02d}")
+    return urls
 
 
 def _card_container(img: Tag) -> Tag:
@@ -209,19 +230,19 @@ def parse_peapix_page(html: str) -> list[dict]:
 
         # ── page URL / id ──────────────────────────────────────────────
         anchor = img.find_parent("a")
-        spotlight_id = _spotlight_id(anchor.get("href") if anchor else None)
-        if spotlight_id is None:
+        item_ref = _peapix_item_ref(anchor.get("href") if anchor else None)
+        if item_ref is None:
             for link in card.find_all("a", href=True):
-                spotlight_id = _spotlight_id(link["href"])
-                if spotlight_id:
+                item_ref = _peapix_item_ref(link["href"])
+                if item_ref:
                     break
-        page_url = f"{settings.PEAPIX_BASE_URL}/spotlight/{spotlight_id}" if spotlight_id else ""
+        page_url = f"{settings.PEAPIX_BASE_URL}/{item_ref[0]}/{item_ref[1]}" if item_ref else ""
 
         # ── title: text of the link(s) to the same page that wrap no image ──
         title = ""
-        if spotlight_id:
+        if item_ref:
             for link in card.find_all("a", href=True):
-                if _spotlight_id(link["href"]) != spotlight_id or link.find("img"):
+                if _peapix_item_ref(link["href"]) != item_ref or link.find("img"):
                     continue
                 text = link.get_text(" ", strip=True)
                 if len(text) > len(title):
@@ -237,7 +258,7 @@ def parse_peapix_page(html: str) -> list[dict]:
 
         # ── tags ───────────────────────────────────────────────────────
         tag_names: list[str] = []
-        for link in card.find_all("a", href=re.compile(r"/spotlight/tags/")):
+        for link in card.find_all("a", href=re.compile(r"/(?:spotlight|bing)/tags/")):
             name = link.get_text(" ", strip=True)
             if not name:
                 name = unquote(urlparse(link["href"]).path.rsplit("/", 1)[-1])
@@ -274,6 +295,55 @@ def detect_peapix_total_pages(html: str) -> int | None:
         return int(m.group(1))
     numbers = [int(n) for n in _PEAPIX_PAGE_LINK.findall(html)]
     return max(numbers) if numbers else None
+
+
+def parse_peapix_detail_page(html: str, page_url: str = "") -> dict:
+    """Extract ``title``, ``tags``, and ``date_spotted`` from a Peapix detail page."""
+    soup = BeautifulSoup(html, "html.parser")
+    title = ""
+    h1 = soup.find("h1")
+    if h1:
+        title = h1.get_text(" ", strip=True)
+    if not title or is_placeholder_title(title):
+        og = soup.find("meta", attrs={"property": "og:title"})
+        if og and og.get("content"):
+            title = str(og["content"]).strip()
+    if is_placeholder_title(title):
+        title = ""
+
+    tag_names: list[str] = []
+    for link in soup.find_all("a", href=re.compile(r"/(?:spotlight|bing)/tags/")):
+        name = link.get_text(" ", strip=True)
+        if not name:
+            name = unquote(urlparse(link["href"]).path.rsplit("/", 1)[-1])
+        if name:
+            tag_names.append(name)
+
+    date_spotted = ""
+    time_el = soup.find("time")
+    if time_el:
+        date_spotted = normalize_date(time_el.get("datetime") or time_el.get_text(strip=True))
+    if not date_spotted:
+        match = _DATE_IN_TEXT.search(soup.get_text(" ", strip=True))
+        if match:
+            date_spotted = normalize_date(match.group(0))
+
+    return {
+        "title": title,
+        "tags": normalize_tags(tag_names),
+        "date_spotted": date_spotted,
+    }
+
+
+async def fetch_peapix_detail_metadata(session: aiohttp.ClientSession, page_url: str) -> dict:
+    """Fetch detail metadata for a Peapix ``/spotlight/<id>`` or ``/bing/<id>`` page."""
+    try:
+        html = await fetch_html(session, page_url, retries=1)
+    except ScrapeError:
+        return {"title": "", "tags": [], "date_spotted": ""}
+    if not html:
+        return {"title": "", "tags": [], "date_spotted": ""}
+    return await asyncio.to_thread(parse_peapix_detail_page, html, page_url)
 
 
 async def scrape_peapix_gallery_page(session: aiohttp.ClientSession, url: str) -> list[dict]:
@@ -366,14 +436,14 @@ def parse_win10_page(html: str, base_url: str | None = None) -> list[dict]:
     return results
 
 
-def parse_win10_post_title(html: str) -> str:
+def parse_win10_post_metadata(html: str, base_url: str | None = None) -> dict:
     """
-    Extract the real title from a Windows10Spotlight *post* page.
-
-    Preference order: ``<h1>`` → ``og:title`` → ``<title>`` (site suffix stripped).
-    Returns ``""`` when only placeholders are found.
+    Extract ``title``, ``tags``, ``date_spotted``, and ``portrait_url`` from a
+    Windows10Spotlight *post* page.
     """
+    base = base_url or settings.WIN10_BASE_URL + "/"
     soup = BeautifulSoup(html, "html.parser")
+
     candidates: list[str] = []
     h1 = soup.select_one("article h1, main h1, h1.entry-title") or soup.find("h1")
     if h1:
@@ -383,11 +453,62 @@ def parse_win10_post_title(html: str) -> str:
         candidates.append(str(og["content"]))
     if soup.title and soup.title.string:
         candidates.append(soup.title.string)
+    title = ""
     for raw in candidates:
         text = _SITE_SUFFIX.sub("", raw).strip()
         if text and not is_placeholder_title(text):
-            return text
-    return ""
+            title = text
+            break
+
+    raw_tags: list[str] = []
+    for link in soup.select('a[rel~="tag"]'):
+        t = link.get_text(" ", strip=True)
+        if t:
+            raw_tags.append(t)
+    article = soup.select_one("article.post") or soup.find("article")
+    if article:
+        raw_tags.extend(
+            cls[4:].replace("-", " ")
+            for cls in (article.get("class") or [])
+            if cls.startswith("tag-")
+        )
+
+    date_spotted = ""
+    date_el = soup.select_one("span.date, time")
+    if date_el:
+        date_spotted = normalize_date(date_el.get("datetime") or date_el.get_text(strip=True))
+    if not date_spotted:
+        pub = soup.find("meta", attrs={"property": "article:published_time"})
+        if pub and pub.get("content"):
+            date_spotted = normalize_date(str(pub["content"]))
+
+    portrait_url = ""
+    for img in soup.select(".entry img, article img"):
+        srcset = img.get("srcset", "")
+        src = img.get("src") or img.get("data-src") or ""
+        if "1080w" in srcset or "576x1024" in src or "169x300" in src:
+            portrait_url = _best_srcset_url(srcset, base) or (
+                urljoin(base, _SIZE_SUFFIX.sub("", src)) if src else ""
+            )
+            if portrait_url:
+                break
+
+    return {
+        "title": title,
+        "tags": normalize_tags(raw_tags),
+        "date_spotted": date_spotted,
+        "portrait_url": portrait_url,
+    }
+
+
+def parse_win10_post_title(html: str) -> str:
+    """
+    Extract the real title from a Windows10Spotlight *post* page.
+
+    Preference order: ``<h1>`` → ``og:title`` → ``<title>`` (site suffix stripped).
+    Returns ``""`` when only placeholders are found.
+    """
+    return parse_win10_post_metadata(html)["title"]
 
 
 def detect_win10_total_pages(html: str) -> int | None:
@@ -403,15 +524,21 @@ async def scrape_win10spotlight_page(session: aiohttp.ClientSession, url: str) -
     return await asyncio.to_thread(parse_win10_page, html, url)
 
 
-async def fetch_win10_post_title(session: aiohttp.ClientSession, page_url: str) -> str:
-    """Real title of a post (``""`` if unavailable – never raises for network errors)."""
+async def fetch_win10_post_metadata(session: aiohttp.ClientSession, page_url: str) -> dict:
+    """Fetch metadata of a Windows10Spotlight post (empty dict values on network errors)."""
     try:
         html = await fetch_html(session, page_url, retries=1)
     except ScrapeError:
-        return ""
+        return {"title": "", "tags": [], "date_spotted": "", "portrait_url": ""}
     if not html:
-        return ""
-    return await asyncio.to_thread(parse_win10_post_title, html)
+        return {"title": "", "tags": [], "date_spotted": "", "portrait_url": ""}
+    return await asyncio.to_thread(parse_win10_post_metadata, html, page_url)
+
+
+async def fetch_win10_post_title(session: aiohttp.ClientSession, page_url: str) -> str:
+    """Real title of a post (``""`` if unavailable – never raises for network errors)."""
+    meta = await fetch_win10_post_metadata(session, page_url)
+    return meta["title"]
 
 
 # ══════════════════════════════════════════════════════════════════════════

@@ -1,0 +1,11 @@
+{
+  "interval_minutes": 30,
+  "mode": "random",
+  "playlist_ids": [],
+  "quality": ["4K / UHD", "FHD (1080p)"],
+  "tags": [],
+  "source": [],
+  "min_width": 1920,
+  "min_height": 1080,
+  "avoid_recent_count": 25
+}
