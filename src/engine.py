@@ -594,7 +594,7 @@ class DownloadEngine:
             rows = [(gallery_page_url(src, 1), src, 100)] + [
                 (gallery_page_url(src, n), src, 10) for n in range(2, total + 1)
             ]
-            if src == SOURCE_PEAPIX:
+            if src == SOURCE_PEAPIX and settings.PEAPIX_BASE_URL.startswith("https://peapix.com"):
                 rows.extend((url, src, 5) for url in peapix_bing_archive_urls())
             await loop.run_in_executor(None, enqueue_scrape_pages, rows)
             self._run.pages_total += len(rows)
