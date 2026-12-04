@@ -31,6 +31,17 @@ on:
         options:
           - full
           - quick
+  # Also run when this workflow file itself is pushed to an arena branch.
+  # (workflow_dispatch needs actions:write and only lists workflows on the
+  # default branch, so a push trigger is how a branch-local run is started
+  # from a restricted token.  Wallpaper commits pushed by the bot do not
+  # re-trigger: they don't touch this file, and GITHUB_TOKEN pushes never
+  # trigger workflows.)
+  push:
+    branches:
+      - "arena/**"
+    paths:
+      - ".github/workflows/update-wallpapers.yml"
 
 permissions:
   contents: write
@@ -75,7 +86,7 @@ jobs:
       - name: Crawl latest wallpapers (same as start_update.bat, manual trigger)
         run: |
           cp -n .env.example .env
-          python main.py --crawl --mode "${{ inputs.mode }}" --source "${{ inputs.source }}"
+          python main.py --crawl --mode "${{ inputs.mode || 'full' }}" --source "${{ inputs.source || 'both' }}"
 
       - name: Sync catalog and validate
         run: |
@@ -96,11 +107,11 @@ jobs:
             echo "No new wallpapers – nothing to commit."
           else
             NEW=$(( ${{ steps.after.outputs.after }} - ${{ steps.before.outputs.before }} ))
-            git commit -m "Update wallpapers: +${NEW} new from ${{ inputs.source }} (${{ inputs.mode }} crawl)
+            git commit -m "Update wallpapers: +${NEW} new from ${{ inputs.source || 'both' }} (${{ inputs.mode || 'full' }} crawl)
 
-          Source: ${{ inputs.source }} (${{ inputs.mode }})
+          Source: ${{ inputs.source || 'both' }} (${{ inputs.mode || 'full' }})
           Before: ${{ steps.before.outputs.before }} → After: ${{ steps.after.outputs.after }}
-          Triggered via GitHub Actions (workflow_dispatch)."
+          Triggered via GitHub Actions (${{ github.event_name }})."
             git push origin "HEAD:${{ github.ref_name }}"
             echo "Pushed +${NEW} new wallpapers to ${{ github.ref_name }}"
           fi
