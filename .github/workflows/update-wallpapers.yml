@@ -1,0 +1,115 @@
+name: Update wallpapers
+
+# Fetches the latest wallpapers from peapix.com and windows10spotlight.com
+# using the project's own crawler (the same command start_update.bat runs),
+# then commits the new images (Git LFS), database and catalog back to the
+# branch that triggered the run.  GitHub-hosted runners have unrestricted
+# internet, unlike restricted sandboxes.
+#
+# Trigger manually: Actions → "Update wallpapers" → Run workflow.
+# Defaults (source=both, mode=full) fetch *all* latest wallpapers, not just
+# the newest 3 pages – needed when the last update was weeks ago (win10
+# lists only 5 wallpapers per page, so 51 new wallpapers span ~11 pages).
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "Source to crawl"
+        required: true
+        default: both
+        type: choice
+        options:
+          - both
+          - peapix
+          - win10spotlight
+      mode:
+        description: "Crawl mode (full = every gallery page, quick = newest 3 pages)"
+        required: true
+        default: full
+        type: choice
+        options:
+          - full
+          - quick
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-wallpapers-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout (without pulling 6 GB of existing LFS objects)
+        uses: actions/checkout@v4
+        with:
+          lfs: false
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Configure git-lfs and bot identity
+        run: |
+          git lfs install
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Record counts before crawl
+        id: before
+        run: |
+          BEFORE=$(python -c "import sqlite3; print(sqlite3.connect('data/wallpapers.db').execute('SELECT COUNT(*) FROM wallpapers').fetchone()[0])")
+          echo "before=$BEFORE" >> "$GITHUB_OUTPUT"
+          echo "Wallpapers before: $BEFORE"
+
+      - name: Crawl latest wallpapers (same as start_update.bat, manual trigger)
+        run: |
+          cp -n .env.example .env
+          python main.py --crawl --mode "${{ inputs.mode }}" --source "${{ inputs.source }}"
+
+      - name: Sync catalog and validate
+        run: |
+          python main.py --sync-catalog
+          python scripts/check_catalog.py
+
+      - name: Record counts after crawl
+        id: after
+        run: |
+          AFTER=$(python -c "import sqlite3; print(sqlite3.connect('data/wallpapers.db').execute('SELECT COUNT(*) FROM wallpapers').fetchone()[0])")
+          echo "after=$AFTER" >> "$GITHUB_OUTPUT"
+          echo "Wallpapers after: $AFTER"
+
+      - name: Commit and push new wallpapers
+        run: |
+          git add data/wallpapers.db data/wallpapers.json images
+          if git diff --cached --quiet; then
+            echo "No new wallpapers – nothing to commit."
+          else
+            NEW=$(( ${{ steps.after.outputs.after }} - ${{ steps.before.outputs.before }} ))
+            git commit -m "Update wallpapers: +${NEW} new from ${{ inputs.source }} (${{ inputs.mode }} crawl)
+
+          Source: ${{ inputs.source }} (${{ inputs.mode }})
+          Before: ${{ steps.before.outputs.before }} → After: ${{ steps.after.outputs.after }}
+          Triggered via GitHub Actions (workflow_dispatch)."
+            git push origin "HEAD:${{ github.ref_name }}"
+            echo "Pushed +${NEW} new wallpapers to ${{ github.ref_name }}"
+          fi
+
+      - name: Upload crawl log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: downloader-log
+          path: data/downloader.log
+          if-no-files-found: ignore
+          retention-days: 14
